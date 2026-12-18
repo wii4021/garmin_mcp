@@ -420,6 +420,12 @@ class _PendingGarminClient:
             # (and the frame locals it pins) would grow without bound. The copy
             # keeps the type, message and attributes callers inspect.
             err = self._login_error
+            if token_utils.redact_secrets(err) != str(err) or isinstance(err, OSError):
+                # Never hand token contents (or a token-as-path) back to the client.
+                raise RuntimeError(
+                    "Garmin login failed (details hidden). Check the server log; "
+                    "re-run garmin-mcp-auth if the tokens expired."
+                ) from None
             try:
                 fresh = copy.copy(err)
             except Exception:
@@ -593,6 +599,11 @@ def init_api(email, password, tokenstore=None, tokenstore_base64=None, is_cn=Non
     """
     if tokenstore is None:
         tokenstore = token_utils.get_token_path()
+    try:
+        if token_utils.seed_token_store_from_env(tokenstore):
+            print("Token file created from GARMIN_TOKENS_SEED.\n", file=sys.stderr)
+    except OSError as err:
+        print(f"WARNING: could not write the seed token file: {err.__class__.__name__}", file=sys.stderr)
     if tokenstore_base64 is None:
         tokenstore_base64 = token_utils.get_token_base64_path()
     if is_cn is None:

@@ -46,6 +46,53 @@ def secure_token_dir(path: str) -> None:
         os.chmod(expanded, 0o600)
 
 
+SEED_ENV = "GARMIN_TOKENS_SEED"
+
+
+def looks_like_token_data(value) -> bool:
+    """True when a "path" is really token JSON (as garminconnect treats > 512 chars)."""
+    return bool(value) and (len(str(value)) > 512 or str(value).lstrip().startswith("{"))
+
+
+def redact_secrets(text) -> str:
+    """Hide token contents that may ride along in an error message."""
+    text = str(text)
+    if "di_token" in text or "di_refresh_token" in text or "refresh_token" in text:
+        return "token data hidden"
+    return text
+
+
+def seed_token_store_from_env(token_path: str = None) -> bool:
+    """Write $GARMIN_TOKENS_SEED into the token directory once, if no token file exists.
+
+    Lets a hosted server (e.g. Railway with a volume) keep its token file on
+    disk, so refreshed tokens are saved and survive restarts. The seed is only
+    used when the directory has no garmin_tokens.json yet. Returns True when
+    a file was written.
+    """
+    seed = os.getenv(SEED_ENV, "").strip()
+    if not seed:
+        return False
+    if token_path is None:
+        token_path = get_token_path()
+    if looks_like_token_data(token_path):
+        return False
+    directory = Path(resolve_token_path(token_path))
+    target = directory / TOKEN_FILE_NAME
+    if target.exists():
+        return False
+    try:
+        json.loads(seed)
+    except ValueError:
+        import sys
+        print(f"WARNING: {SEED_ENV} is not valid JSON; ignored.", file=sys.stderr)
+        return False
+    directory.mkdir(parents=True, exist_ok=True)
+    target.write_text(seed)
+    secure_token_dir(str(directory))
+    return True
+
+
 def get_token_path() -> str:
     """Get token path from environment or default.
 
@@ -292,9 +339,15 @@ def describe_token_failure(token_path: str, error: BaseException) -> str:
     wrote to a different path. So the explanation comes from the directory
     state first and from the exception second.
     """
+    if looks_like_token_data(token_path):
+        return (
+            "Login from token data in GARMINTOKENS failed "
+            f"({error.__class__.__name__}; details hidden). Set GARMINTOKENS to a "
+            "directory and put the token JSON in GARMIN_TOKENS_SEED instead."
+        )
     info = inspect_token_store(token_path)
     where = f"'{info['path']}' ({info['source']})"
-    text = str(error).strip()
+    text = redact_secrets(str(error).strip())
     detail = text.splitlines()[0] if text else error.__class__.__name__
 
     if isinstance(error, GarminConnectTooManyRequestsError):
